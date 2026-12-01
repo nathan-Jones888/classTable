@@ -34,19 +34,86 @@ function parseSections(value) {
   return match ? { startSection: Number(match[1]), endSection: Number(match[2]) } : null
 }
 
-function parseCourseDetailRows(rows, sourceName = 'detail') {
+function expandScheduleGrid(rows, merges) {
+  const grid = rows.map((row) => row.slice())
+  for (const merge of merges) {
+    const value = grid[merge.s.r] && grid[merge.s.r][merge.s.c]
+    if (!value) continue
+    for (let r = merge.s.r; r <= merge.e.r; r++) {
+      if (!grid[r]) grid[r] = []
+      for (let c = merge.s.c; c <= merge.e.c; c++) grid[r][c] = value
+    }
+  }
+  return grid
+}
+
+function resolveClassroom(row, slot, grids) {
+  const value = String(row['上课地点'] ?? row['上课教室'] ?? row['地点'] ?? '').replace(/\([^)]*\)|（[^）]*）/g, '').trim()
+  const rooms = [...new Set(value.split(/[,，;；\n]/).map((room) => room.trim()).filter(Boolean))]
+  if (rooms.length <= 1) return rooms[0] || ''
+
+  const code = String(row['课程编号'] ?? '').trim()
+  const classId = String(row['教学班编号'] ?? '').trim()
+  const containsId = (text, id) => id && (text.includes(`（${id}）`) || text.includes(`(${id})`))
+  const sectionRooms = new Map()
+  for (const grid of grids) {
+    const headerIndex = grid.findIndex((cells) => cells.some((cell) => parseWeekday(cell)))
+    if (headerIndex < 0) continue
+    const column = grid[headerIndex].findIndex((cell) => parseWeekday(cell) === slot.weekday)
+    if (column < 0) continue
+    for (const cells of grid.slice(headerIndex + 1)) {
+      const section = Number((String(cells[0] || '').match(/^\s*(\d{1,2})\b/) || [])[1])
+      if (section < slot.startSection || section > slot.endSection || !section) continue
+      const blocks = String(cells[column] || '').split(/-{5,}/)
+      for (const block of blocks) {
+        const lines = block.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+        if (!containsId(lines[0] || '', code) || (classId && !containsId(lines[1] || '', classId))) continue
+        const tokens = block.split(/\s+/)
+        const matched = rooms.filter((room) => tokens.includes(room))
+        if (!sectionRooms.has(section)) sectionRooms.set(section, new Set())
+        matched.forEach((room) => sectionRooms.get(section).add(room))
+      }
+    }
+  }
+  const resolved = []
+  for (let section = slot.startSection; section <= slot.endSection; section++) {
+    const matches = sectionRooms.get(section)
+    if (!matches || matches.size !== 1) return `地点待确认：${rooms.join(',')}`
+    resolved.push([...matches][0])
+  }
+  return resolved.every((room) => room === resolved[0]) ? resolved[0] : `地点待确认：${rooms.join(',')}`
+}
+
+function parseCourseDetailRows(rows, sourceName = 'detail', grids = []) {
   return rows.flatMap((row, rowIndex) => {
     const schedule = String(row['上课时间'] ?? '')
-    const weeks = parseWeeks(schedule)
-    const slots = [...schedule.matchAll(/(?:周|星期)([一二三四五六日天])\s*(\d+)\s*[-至~]\s*(\d+)\s*节/g)].map((match) => ({ weekday: parseWeekday(`${match[0]}`), startSection: Number(match[2]), endSection: Number(match[3]) })).filter((slot) => slot.weekday > 0)
+    const weekMatches = [...schedule.matchAll(/(?:第\s*)?\d+\s*(?:[-至~]\s*\d+\s*)?周/g)]
+    const slotMatches = [...schedule.matchAll(/(?:周|星期)([一二三四五六日天])\s*(\d+)\s*[-至~]\s*(\d+)\s*节/g)]
+    const slots = slotMatches.map((match) => {
+      const weekMatch = weekMatches.length === 1
+        ? weekMatches[0]
+        : weekMatches.length
+          ? weekMatches.reduce((nearest, candidate) => {
+              const distance = Math.abs(match.index - candidate.index)
+              const nearestDistance = Math.abs(match.index - nearest.index)
+              return distance < nearestDistance ? candidate : nearest
+            }, weekMatches[0])
+          : null
+      return {
+        weekday: parseWeekday(`${match[0]}`),
+        startSection: Number(match[2]),
+        endSection: Number(match[3]),
+        weeks: weekMatch ? parseWeeks(weekMatch[0]) : [],
+      }
+    }).filter((slot) => slot.weekday > 0 && slot.weeks.length)
     const name = String(row['课程名称'] ?? '').trim()
-    if (!name || !weeks.length || !slots.length) return []
+    if (!name || !slots.length) return []
     return slots.map((slot, slotIndex) => ({
       id: `${sourceName}-${row['课程编号'] ?? rowIndex}-${slotIndex}`,
       name, code: String(row['课程编号'] ?? ''),
       teacher: String(row['任课教师'] ?? '').replace(/\d{6,}/g, '').trim(),
-      classroom: String(row['上课地点'] ?? row['上课教室'] ?? row['地点'] ?? '').replace(/\([^)]*\)/g, '').trim(),
-      category: String(row['课程性质'] ?? row['课程类别'] ?? '课程').trim(), weeks,
+      classroom: resolveClassroom(row, slot, grids),
+      category: String(row['课程性质'] ?? row['课程类别'] ?? '课程').trim(), weeks: slot.weeks,
       weekday: slot.weekday, startSection: slot.startSection, endSection: slot.endSection,
     }))
   })
@@ -107,4 +174,4 @@ function parseScheduleHtml(html) {
   })
 }
 
-module.exports = { addDays, formatDate, parseCourseDetailRows, parseDate, parseExcelRows, parseScheduleHtml, parseScheduleText }
+module.exports = { addDays, expandScheduleGrid, formatDate, parseCourseDetailRows, parseDate, parseExcelRows, parseScheduleHtml, parseScheduleText }

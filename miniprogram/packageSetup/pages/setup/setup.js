@@ -33,7 +33,7 @@ Page({
     Promise.all(files.map((file) => this.readExcel(file))).then((books) => {
       const { parseCourseDetailRows } = require('../../utils/schedule.js')
       const detailRows = books.flatMap((book) => book.rows).filter((row) => Object.prototype.hasOwnProperty.call(row, '课程名称') && Object.prototype.hasOwnProperty.call(row, '上课时间'))
-      const courses = parseCourseDetailRows(detailRows, 'detail')
+      const courses = parseCourseDetailRows(detailRows, 'detail', books.flatMap((book) => book.grids))
       if (!courses.length) throw new Error('两个 Excel 中没有识别到课程，请确认文件内容是课程详情和排课安排。')
       this.save(courses)
     }).catch((error) => wx.showModal({ title: 'Excel 解析失败', content: error.message || '请检查文件格式后重试。', showCancel: false })).finally(() => this.setData({ loading: false }))
@@ -43,14 +43,18 @@ Page({
       wx.getFileSystemManager().readFile({ filePath: file.path, encoding: 'base64', success: (result) => {
         try {
           const XLSX = require('../../miniprogram_npm/xlsx/index.js')
-          const { parseExcelRows, parseScheduleHtml } = require('../../utils/schedule.js')
+          const { expandScheduleGrid, parseExcelRows, parseScheduleHtml } = require('../../utils/schedule.js')
           const workbook = XLSX.read(result.data, { type: 'base64' })
           const courses = workbook.SheetNames.flatMap((sheetName) => {
             const sheet = workbook.Sheets[sheetName]
             const rows = XLSX.utils.sheet_to_json(sheet, { defval: '' })
             return [...parseScheduleHtml(XLSX.utils.sheet_to_html(sheet)), ...parseExcelRows(rows, `${file.name}-${sheetName}`)]
           })
-          resolve({ name: file.name, rows: workbook.SheetNames.flatMap((sheetName) => XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' })), courses })
+          const grids = workbook.SheetNames.map((sheetName) => {
+            const sheet = workbook.Sheets[sheetName]
+            return expandScheduleGrid(XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' }), sheet['!merges'] || [])
+          })
+          resolve({ name: file.name, rows: workbook.SheetNames.flatMap((sheetName) => XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { defval: '' })), courses, grids })
         } catch (error) {
           const message = String(error && error.message || error)
           if (/module|xlsx|require/i.test(message)) reject(new Error('Excel 解析组件未加载，请在微信开发者工具点击“工具 → 构建 npm”后重新编译。'))

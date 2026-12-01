@@ -41,16 +41,33 @@ function parseSections(value) {
 function parseCourseDetailRows(rows, sourceName = 'detail') {
   return rows.flatMap((row, rowIndex) => {
     const schedule = String(row['上课时间'] ?? '')
-    const weeks = parseWeeks(schedule)
-    const slots = [...schedule.matchAll(/(?:周|星期)([一二三四五六日天])\s*(\d+)\s*[-至~]\s*(\d+)\s*节/g)].map((match) => ({ weekday: parseWeekday(`${match[0]}`), startSection: Number(match[2]), endSection: Number(match[3]) })).filter((slot) => slot.weekday > 0)
+    const weekMatches = [...schedule.matchAll(/(?:第\s*)?\d+\s*(?:[-至~]\s*\d+\s*)?周/g)]
+    const slotMatches = [...schedule.matchAll(/(?:周|星期)([一二三四五六日天])\s*(\d+)\s*[-至~]\s*(\d+)\s*节/g)]
+    const slots = slotMatches.map((match) => {
+      const weekMatch = weekMatches.length === 1
+        ? weekMatches[0]
+        : weekMatches.length
+          ? weekMatches.reduce((nearest, candidate) => {
+              const distance = Math.abs(match.index - candidate.index)
+              const nearestDistance = Math.abs(match.index - nearest.index)
+              return distance < nearestDistance ? candidate : nearest
+            }, weekMatches[0])
+          : null
+      return {
+        weekday: parseWeekday(match[0]),
+        startSection: Number(match[2]),
+        endSection: Number(match[3]),
+        weeks: weekMatch ? parseWeeks(weekMatch[0]) : [],
+      }
+    }).filter((slot) => slot.weekday > 0 && slot.weeks.length)
     const name = String(row['课程名称'] ?? '').trim()
-    if (!name || !weeks.length || !slots.length) return []
+    if (!name || !slots.length) return []
     return slots.map((slot, slotIndex) => ({
       id: `${sourceName}-${row['课程编号'] ?? rowIndex}-${slotIndex}`,
       name, code: String(row['课程编号'] ?? ''),
       teacher: String(row['任课教师'] ?? '').replace(/\d{6,}/g, '').trim(),
       classroom: String(row['上课地点'] ?? row['上课教室'] ?? row['地点'] ?? '').replace(/\([^)]*\)/g, '').trim(),
-      category: String(row['课程性质'] ?? row['课程类别'] ?? '课程').trim(), weeks,
+      category: String(row['课程性质'] ?? row['课程类别'] ?? '课程').trim(), weeks: slot.weeks,
       weekday: slot.weekday, startSection: slot.startSection, endSection: slot.endSection,
     }))
   })
